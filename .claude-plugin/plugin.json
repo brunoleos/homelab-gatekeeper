@@ -1,0 +1,8 @@
+{
+  "name": "homelab-gatekeeper",
+  "version": "0.1.0",
+  "description": "DevSecOps gatekeeper for self-managed machines: every change declared in git, checked, audited; warns when a shell command changes the machine outside that flow.",
+  "license": "MIT",
+  "repository": "https://github.com/brunoleos/homelab-gatekeeper",
+  "keywords": ["homelab", "gitops", "devsecops", "systemd", "podman", "quadlet", "security"]
+}

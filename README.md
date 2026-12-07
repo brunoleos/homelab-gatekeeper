@@ -5,8 +5,8 @@ desktop. Every change to what is installed or running goes through one flow, is 
 and is checked afterwards. It works for people at a terminal and for AI coding agents (Claude Code, opencode, or
 any agent that reads Agent Skills or `AGENTS.md`).
 
-> **Status: pre-release.** The policy, the agent skill, the core CLI and the maintenance and security commands work;
-> the agent adapters are next (see [Roadmap](#roadmap)).
+> **Status: 0.1.0, early.** Policy, agent skill, CLI, maintenance and security commands, and adapters for Claude Code
+> and opencode all work and are tested; expect the instance format to evolve.
 
 ## Why
 
@@ -86,6 +86,8 @@ The instance layout is described in
 
 ```
 bin/gatekeeper, gatekeeper/             the CLI (Python standard library only)
+.claude-plugin/, hooks/, agents/       the Claude Code plugin and marketplace
+adapters/                              opencode plugin, AGENTS.md snippet
 policy/default.toml                     profiles, channels, rules, guard patterns (data the CLI reads)
 skills/homelab-gatekeeper/SKILL.md      the agent skill (Agent Skills format)
 skills/homelab-gatekeeper/references/   formats, security, maintenance, instance layout, profiles
@@ -93,11 +95,22 @@ scripts/privacy-check                   refuses to publish anything that identif
 tests/
 ```
 
-## Using the skill today
+## Agents
 
-- **Claude Code**: copy or link `skills/homelab-gatekeeper` into `~/.claude/skills/` (a plugin with hooks comes later).
-- **opencode**: link it into `~/.config/opencode/skills/` (opencode also reads `~/.claude/skills`).
-- **Other agents**: point your `AGENTS.md` at `skills/homelab-gatekeeper/SKILL.md`.
+The rules live in the CLI (`gatekeeper guard`, `gatekeeper check`...) and the skill; each agent gets a thin adapter.
+
+- **Claude Code**: the plugin bundles the skill, a `gatekeeper` subagent and a `PreToolUse` hook that warns (never
+  blocks) when a Bash command changes the machine outside the flow.
+  ```
+  /plugin marketplace add brunoleos/homelab-gatekeeper
+  /plugin install homelab-gatekeeper@homelab-gatekeeper
+  ```
+  The hook reads the policy of the host it finds (see Install); the `gatekeeper` command itself must be installed
+  for the skill's workflow.
+- **opencode**: `install.sh --opencode` links the skill and a plugin that shows a warning toast and adds a note
+  to the command's output for the model.
+- **Other agents**: paste [`adapters/AGENTS.md`](adapters/AGENTS.md) into your agent's instructions.
+- **claude.ai**: the skill folder can be uploaded as a skill; there it can advise but not run commands.
 
 ## Roadmap
 
@@ -107,6 +120,7 @@ tests/
 3. Maintenance and security: `audit` (with optional Trivy, Gitleaks, OSV-Scanner), `updates`, `clean --plan`,
    `backup` (restic). *(done)*
 4. Agent adapters: a Claude Code plugin (skill, subagent, warning hook), an opencode plugin, an `AGENTS.md` snippet.
+   *(done, 0.1.0)*
 
 ## Contributing
 

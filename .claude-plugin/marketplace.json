@@ -1,0 +1,11 @@
+{
+  "name": "homelab-gatekeeper",
+  "owner": { "name": "homelab-gatekeeper contributors" },
+  "plugins": [
+    {
+      "name": "homelab-gatekeeper",
+      "source": "./",
+      "description": "DevSecOps gatekeeper for self-managed machines: declare, apply, check and audit what runs."
+    }
+  ]
+}
