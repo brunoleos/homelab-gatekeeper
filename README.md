@@ -5,8 +5,8 @@ desktop. Every change to what is installed or running goes through one flow, is 
 and is checked afterwards. It works for people at a terminal and for AI coding agents (Claude Code, opencode, or
 any agent that reads Agent Skills or `AGENTS.md`).
 
-> **Status: pre-release.** The policy and the agent skill are ready to read and use. The `gatekeeper` CLI lands in
-> the next milestones (see [Roadmap](#roadmap)).
+> **Status: pre-release.** The policy, the agent skill and the core CLI work; maintenance and security commands and
+> the agent adapters are next (see [Roadmap](#roadmap)).
 
 ## Why
 
@@ -50,9 +50,38 @@ Docker Compose, `docker run`, `brew services`, `curl | sh` and global installs w
 | `desktop` | `inventory`: declared things are enforced, the rest is listed for the owner |
 | `immutable-desktop` | `inventory`, with Flatpak, Homebrew and Distrobox as the native paths |
 
+## Install
+
+Python 3.11+ and no dependencies. Use a release tag:
+
+```bash
+git clone --branch vX.Y.Z https://github.com/brunoleos/homelab-gatekeeper ~/.local/share/homelab-gatekeeper
+~/.local/share/homelab-gatekeeper/install.sh          # links ~/.local/bin/gatekeeper
+echo 'host_dir = "/path/to/instance/hosts/this-host"' > ~/.config/gatekeeper/config.toml
+gatekeeper check
+```
+
+The instance layout is described in
+[instance-layout.md](skills/homelab-gatekeeper/references/instance-layout.md).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `gatekeeper deploy <app>` | Install or update an app as declared; refuses what breaks a rule and leaves everything as it was |
+| `gatekeeper bump <app> <version>` | Download the new version, show the diff of its `deploy/` units, update `app.toml` |
+| `gatekeeper remove <app>` | Stop the app and delete the units it installed (artifacts and data stay) |
+| `gatekeeper status` | Declared and installed version of each app, and its units |
+| `gatekeeper check` | Rules and drift against the instance, in the profile's mode; exit 1 on a violation |
+| `gatekeeper inventory [--json]` | Everything on the machine (units, containers, listeners, tools, Flatpaks, Distroboxes), managed or not |
+| `gatekeeper tools apply` / `tools lock` | Install the declared command-line tools / write the npm lockfile to commit |
+| `gatekeeper box apply` | Create or update the declared Distroboxes (`distrobox assemble`) |
+| `gatekeeper guard -- <command>` | Warn if a shell command changes the machine outside this flow (for agent hooks) |
+
 ## What is here
 
 ```
+bin/gatekeeper, gatekeeper/             the CLI (Python standard library only)
 policy/default.toml                     profiles, channels, rules, guard patterns (data the CLI reads)
 skills/homelab-gatekeeper/SKILL.md      the agent skill (Agent Skills format)
 skills/homelab-gatekeeper/references/   formats, security, maintenance, instance layout, profiles
@@ -68,16 +97,16 @@ tests/
 
 ## Roadmap
 
-1. Policy and agent skill. *(this release)*
+1. Policy and agent skill. *(done)*
 2. The `gatekeeper` CLI (Python, standard library only): `deploy`, `bump`, `remove`, `status`, `check`,
-   `inventory`, `tools apply`, `box apply`, `guard`.
+   `inventory`, `tools`, `box`, `guard`. *(done)*
 3. Maintenance and security: `audit` (with optional Trivy, Gitleaks, OSV-Scanner), `updates`, `clean --plan`,
    `backup` (restic).
 4. Agent adapters: a Claude Code plugin (skill, subagent, warning hook), an opencode plugin, an `AGENTS.md` snippet.
 
 ## Contributing
 
-Run `python3 -m unittest discover -s tests` and `scripts/privacy-check` before every push. Keep examples generic
+Run `python3 -m unittest discover -s tests` from the repository root and `scripts/privacy-check` before every push. Keep examples generic
 (`example-host`, `example.com`).
 
 ## License
