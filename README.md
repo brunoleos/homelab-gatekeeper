@@ -5,7 +5,7 @@ desktop. Every change to what is installed or running goes through one flow, is 
 and is checked afterwards. It works for people at a terminal and for AI coding agents (Claude Code, opencode, or
 any agent that reads Agent Skills or `AGENTS.md`).
 
-> **Status: pre-release.** The policy, the agent skill and the core CLI work; maintenance and security commands and
+> **Status: pre-release.** The policy, the agent skill, the core CLI and the maintenance and security commands work;
 > the agent adapters are next (see [Roadmap](#roadmap)).
 
 ## Why
@@ -77,6 +77,10 @@ The instance layout is described in
 | `gatekeeper tools apply` / `tools lock` | Install the declared command-line tools / write the npm lockfile to commit |
 | `gatekeeper box apply` | Create or update the declared Distroboxes (`distrobox assemble`) |
 | `gatekeeper guard -- <command>` | Warn if a shell command changes the machine outside this flow (for agent hooks) |
+| `gatekeeper audit [--scan]` | Security posture, read-only: exposure, access, secrets, patching, hardening; each finding with evidence and fix. `--scan` adds Gitleaks, Trivy and OSV-Scanner when installed |
+| `gatekeeper updates` | What is behind, security first, and how each update enters |
+| `gatekeeper clean --plan` | What can be deleted, with sizes and commands; it never deletes anything itself |
+| `gatekeeper backup init\|run\|check\|restore-test` | restic backups declared in `backup.toml`, with stale-backup alerts and restore tests that compare hashes |
 
 ## What is here
 
@@ -101,7 +105,7 @@ tests/
 2. The `gatekeeper` CLI (Python, standard library only): `deploy`, `bump`, `remove`, `status`, `check`,
    `inventory`, `tools`, `box`, `guard`. *(done)*
 3. Maintenance and security: `audit` (with optional Trivy, Gitleaks, OSV-Scanner), `updates`, `clean --plan`,
-   `backup` (restic).
+   `backup` (restic). *(done)*
 4. Agent adapters: a Claude Code plugin (skill, subagent, warning hook), an opencode plugin, an `AGENTS.md` snippet.
 
 ## Contributing

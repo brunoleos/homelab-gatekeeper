@@ -10,6 +10,10 @@
   gatekeeper tools lock               write the npm manifest and lockfile for tools.toml (then commit)
   gatekeeper box apply [--dry-run]    create or update the Distroboxes declared in boxes/
   gatekeeper guard [--json] -- <cmd>  warn if a shell command changes the machine outside this flow
+  gatekeeper audit [--json] [--scan]  security posture, read-only; --scan also runs Gitleaks, Trivy, OSV-Scanner
+  gatekeeper updates [--json]         what is behind, security first
+  gatekeeper clean --plan [--json]    what can be deleted, with sizes; never deletes anything itself
+  gatekeeper backup init|run|check|restore-test   restic backups declared in backup.toml
 
 The host directory comes from --host-dir, $GATEKEEPER_HOST_DIR, ~/.config/gatekeeper/config.toml
 (host_dir = "..."), or hosts/<hostname>/ in the repository around the current directory.
@@ -17,7 +21,7 @@ The host directory comes from --host-dir, $GATEKEEPER_HOST_DIR, ~/.config/gateke
 import argparse
 import sys
 
-from . import __version__, apps, boxes, guard, inventory, policy, tools
+from . import __version__, apps, audit, backup, boxes, clean, guard, inventory, policy, tools, updates
 from . import check as check_mod
 from .context import Context, Fail, find_host_dir
 
@@ -44,6 +48,15 @@ def parser():
     bx = sub.add_parser("box")
     bx.add_argument("action", choices=["apply"])
     bx.add_argument("--dry-run", action="store_true")
+    a = sub.add_parser("audit")
+    a.add_argument("--json", action="store_true")
+    a.add_argument("--scan", action="store_true", help="also run the external scanners that are installed")
+    sub.add_parser("updates").add_argument("--json", action="store_true")
+    c = sub.add_parser("clean")
+    c.add_argument("--plan", action="store_true", required=True, help="list what can be deleted (the only mode)")
+    c.add_argument("--json", action="store_true")
+    bk = sub.add_parser("backup")
+    bk.add_argument("action", choices=["init", "run", "check", "restore-test"])
     g = sub.add_parser("guard")
     g.add_argument("--json", action="store_true")
     g.add_argument("command", nargs=argparse.REMAINDER)
@@ -78,6 +91,19 @@ def main(argv=None):
             tools.lock(ctx) if args.action == "lock" else tools.apply(ctx, args.dry_run)
         elif args.cmd == "box":
             boxes.apply(ctx, args.dry_run)
+        elif args.cmd == "audit":
+            return audit.main(ctx, args.json, args.scan)
+        elif args.cmd == "updates":
+            return updates.main(ctx, args.json)
+        elif args.cmd == "clean":
+            return clean.main(ctx, args.json)
+        elif args.cmd == "backup":
+            if args.action == "init":
+                backup.init(ctx)
+            elif args.action == "run":
+                backup.run(ctx)
+            else:
+                return backup.check(ctx) if args.action == "check" else backup.restore_test(ctx)
         return 0
     except (Fail, ValueError) as e:
         print(f"gatekeeper: {e}", file=sys.stderr)
