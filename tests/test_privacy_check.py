@@ -70,6 +70,12 @@ class PrivacyCheck(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("history", r.stdout)
 
+    def test_decorators_in_history_are_not_e_mails(self):
+        self.write("t.py", f"import unittest\n\n{AT}unittest.skipUnless(True, 'x')\nclass T: pass\n")
+        self.commit()
+        r = run(self.repo)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
     def test_commit_author_email_is_checked(self):
         subprocess.run(["git", "-C", str(self.repo), "config", "user.email", LEAK_AUTHOR], check=True)
         self.write("a.md", "ok\n")
