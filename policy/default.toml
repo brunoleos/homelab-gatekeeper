@@ -1,0 +1,127 @@
+# homelab-gatekeeper default policy.
+#
+# An instance overrides any key in hosts/<host>/host.toml. The CLI reads this file; the agent skill
+# explains the reasoning behind it (skills/homelab-gatekeeper/references/).
+
+schema = 1
+
+# ---------------------------------------------------------------------------------------------------
+# Kinds of change, and the channels that may serve each one, in order of preference.
+# The first channel that fits wins; a later one needs a reason written in the plan.
+# ---------------------------------------------------------------------------------------------------
+
+[kinds]
+service = "Runs unattended or listens on a port: daemons, web apps, timers."
+cli = "A command-line tool a person or an agent runs on demand."
+gui = "A graphical application used in a desktop session."
+dev-env = "A development environment with many build dependencies or another distro's userland."
+system = "Integrates with the OS itself: drivers, kernel modules, VPN, SSH, firewall, the container engine."
+
+[channels]
+systemd-unit = "Executable (binary or venv) run by a systemd user unit, with MemoryMax and hardening."
+quadlet = "OCI image run rootless by Podman as a systemd user unit (Quadlet), pinned by digest."
+ecosystem = "The tool's official language channel, pinned: npm with a lockfile, uv/pipx, or a release binary checked by sha256."
+brew = "Homebrew in the user's prefix; uniform across Linux and macOS, weak version pinning."
+distrobox = "A declared Distrobox (distrobox assemble), recreatable; shares $HOME, not a security boundary."
+flatpak = "Flatpak, user installation, from a declared remote."
+appimage = "AppImage checked by sha256, kept under ~/Applications; last resort for GUI."
+distro-package = "The distribution's package manager (apt, dnf), system-wide, with sudo."
+image-layer = "rpm-ostree / bootc layering on an immutable OS; last resort, it slows every update."
+
+# ---------------------------------------------------------------------------------------------------
+# Profiles
+# mode = "strict":    everything running must be declared; anything else is a violation.
+# mode = "inventory": declared things are enforced; undeclared things are listed, not flagged.
+# ---------------------------------------------------------------------------------------------------
+
+[profiles.server]
+description = "Headless Linux server or VPS: services, remote access, tight memory and quota."
+mode = "strict"
+service = ["systemd-unit", "quadlet"]
+cli = ["ecosystem", "brew", "distrobox"]
+gui = []
+dev-env = ["distrobox"]
+system = ["distro-package"]
+
+[profiles.desktop]
+description = "Mutable Linux desktop (Ubuntu, Fedora Workstation, Debian, Arch...)."
+mode = "inventory"
+service = ["systemd-unit", "quadlet"]
+cli = ["ecosystem", "brew", "distrobox"]
+gui = ["flatpak", "appimage", "distro-package"]
+dev-env = ["distrobox"]
+system = ["distro-package"]
+
+[profiles.immutable-desktop]
+description = "Image-based desktop (Fedora Atomic, Universal Blue: Aurora, Bluefin, Bazzite)."
+mode = "inventory"
+service = ["systemd-unit", "quadlet"]
+cli = ["ecosystem", "brew", "distrobox"]
+gui = ["flatpak", "appimage"]
+dev-env = ["distrobox"]
+system = ["image-layer"]
+
+# ---------------------------------------------------------------------------------------------------
+# Rules. "deny" makes `gatekeeper deploy` refuse and `gatekeeper check` report a violation.
+# ---------------------------------------------------------------------------------------------------
+
+[rules]
+listen-loopback-only = "deny"          # services bind 127.0.0.1/::1; exposure goes through a declared proxy or VPN
+service-memory-limit = "deny"          # every service and container has an effective MemoryMax
+image-pinned-by-digest = "deny"        # remote images as name@sha256:...; local images only when built from a pinned commit
+artifact-pinned-by-hash = "deny"       # downloads checked by sha256
+secrets-outside-repo = "deny"          # secrets live in mode-600 files and a password manager, never in git
+rootless-containers = "deny"           # no rootful containers, no docker group, no engine socket in a container
+container-host-network = "deny"
+container-privileged = "deny"
+systemd-hardening = "warn"             # NoNewPrivileges, ProtectSystem, PrivateTmp... (see references/security.md)
+cloud-credentials-on-host = "warn"     # cloud API credentials on the host widen the blast radius
+
+# ---------------------------------------------------------------------------------------------------
+# Guard: shell commands that change the machine outside the gatekeeper flow. Agents' hooks call
+# `gatekeeper guard "<command>"`; a match prints a warning and never blocks.
+# ---------------------------------------------------------------------------------------------------
+
+[[guard]]
+pattern = '\b(apt|apt-get|dnf|yum|zypper|pacman|rpm-ostree)\s+(install|remove|purge|erase|upgrade|-S\b)'
+message = "Installs or removes system packages. System changes belong in a declared utility; check the profile's channel for this kind."
+
+[[guard]]
+pattern = '\b(npm|pnpm|yarn)\s+(i|install|add)\b.*(\s-g\b|--global)'
+message = "Global npm install. Use a declared ecosystem tool (pinned with a lockfile in the user prefix)."
+
+[[guard]]
+pattern = '\b(pip3?|python3? -m pip)\s+install\b'
+message = "pip install. Use a venv for services or uv/pipx for CLIs, declared and pinned; never the system Python."
+
+[[guard]]
+pattern = '\b(brew\s+install|uv\s+tool\s+install|pipx\s+install|cargo\s+install|go\s+install|flatpak\s+install)\b'
+message = "Installs a tool outside the declared tool list. Declare it so it can be rebuilt and audited."
+
+[[guard]]
+pattern = '\bdistrobox\s+(create|assemble|rm)\b'
+message = "Creates or removes a Distrobox. Declare it (distrobox assemble file) so it is recreatable."
+
+[[guard]]
+pattern = '\bsystemctl\s+(--user\s+)?(enable|disable|mask|unmask|link|edit)\b'
+message = "Changes what runs at boot. Services are declared and deployed with `gatekeeper deploy`."
+
+[[guard]]
+pattern = '\b(docker|podman)\s+(run|create|compose)\b|\bdocker-compose\b'
+message = "Starts a container outside a Quadlet unit. Containers run rootless as declared Quadlet units."
+
+[[guard]]
+pattern = '(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b'
+message = "Pipes a download into a shell. Download, verify the checksum or signature, read it, then run it."
+
+[[guard]]
+pattern = '\bchmod\s+(-R\s+)?(777|666|o\+w)'
+message = "World-writable permissions. Use the narrowest owner and mode that works."
+
+[[guard]]
+pattern = '(/etc/ssh/sshd_config|/etc/sudoers|authorized_keys|\bufw\b|\bnft\b|\biptables\b|\bfirewall-cmd\b|\btailscale\s+(up|set|serve|funnel))'
+message = "Touches remote access or the firewall. A mistake here locks the owner out: explicit approval and a tested rollback first."
+
+[[guard]]
+pattern = '\busermod\s+.*-aG\s+(docker|sudo|wheel)\b'
+message = "Grants root-equivalent access (docker, sudo or wheel group). Prefer rootless tools; needs explicit approval."

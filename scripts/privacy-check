@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""privacy-check: refuse to publish anything that identifies a person or a machine.
+
+Scans the files git would publish (tracked and untracked-but-not-ignored) and the whole history (patches,
+author and committer e-mails). Built-in patterns catch generic leaks: e-mail addresses outside allowed
+domains, Tailscale names and addresses. Personal patterns (host names, real names, project names) are read
+from a file OUTSIDE the repository, so this script never contains what it protects:
+
+    ~/.config/homelab-gatekeeper/privacy-patterns    (or the path in GATEKEEPER_PRIVACY_PATTERNS)
+
+one case-insensitive regular expression per line; blank lines and lines starting with # are ignored.
+
+Usage: scripts/privacy-check [repo-dir]      exit 0 clean, 1 findings, 2 error
+"""
+import os, re, subprocess, sys
+from pathlib import Path
+
+ALLOWED_EMAIL = re.compile(r"@(users\.noreply\.github\.com|example\.(com|org|net)|anthropic\.com)$", re.I)
+BUILTIN = {
+    "e-mail address": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    "Tailscale MagicDNS name": re.compile(r"\b[a-z0-9-]+\.ts\.net\b|\btail[0-9a-f]{6}\b", re.I),
+    "Tailscale/CGNAT IPv4": re.compile(r"\b100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"),
+    "Tailscale IPv6": re.compile(r"\bfd7a:115c:a1e0:", re.I),
+}
+
+
+def personal_patterns():
+    f = Path(os.environ.get("GATEKEEPER_PRIVACY_PATTERNS", "~/.config/homelab-gatekeeper/privacy-patterns")).expanduser()
+    if not f.exists():
+        print(f"warning: no personal patterns file at {f}; only built-in patterns are checked", file=sys.stderr)
+        return {}
+    pats = {}
+    for n, line in enumerate(f.read_text().splitlines(), 1):
+        line = line.strip()
+        if line and not line.startswith("#"):
+            pats[f"personal pattern #{n}"] = re.compile(line, re.I)
+    return pats
+
+
+def mask(s):
+    """Show enough to find the leak without printing it again in full."""
+    return s[:2] + "***" if len(s) > 2 else "***"
+
+
+def scan(text, patterns, where):
+    found = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for name, rx in patterns.items():
+            for m in rx.finditer(line):
+                if name == "e-mail address" and ALLOWED_EMAIL.search(m.group(0)):
+                    continue
+                found.append(f"{where}:{lineno}: {name}: {mask(m.group(0))}")
+    return found
+
+
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def main(argv):
+    repo = Path(argv[1] if len(argv) > 1 else ".").resolve()
+    patterns = {**BUILTIN, **personal_patterns()}
+    findings = []
+    files = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+    for rel in filter(None, files):
+        p = repo / rel
+        findings += scan(rel, patterns, f"path {rel}")
+        try:
+            findings += scan(p.read_text(errors="strict"), patterns, rel)
+        except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+            pass                                  # binary or vanished: nothing to read as text
+    has_commits = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"],
+                                 capture_output=True).returncode == 0
+    if has_commits:
+        history = git(repo, "log", "--all", "-p", "--format=commit %H%nauthor %an <%ae>%ncommitter %cn <%ce>%n%B")
+        findings += scan(history, patterns, "history")
+    for f in findings:
+        print(f)
+    print(f"privacy-check: {len(findings)} finding(s)" if findings else "privacy-check: clean", file=sys.stderr)
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
