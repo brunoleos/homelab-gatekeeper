@@ -56,7 +56,8 @@ VERSION = "1.9.6"
 ```
 
 Every `FROM` in the Containerfile is pinned by digest (a stage name is fine), and what it downloads is pinned by
-tag and commit or by sha256. `deploy` hashes the whole `build/` folder, builds the image with that hash in the
+tag and commit or by sha256 (check it in a `RUN` step with `sha256sum -c`: Buildah before 1.34, as in Podman 4.9,
+has no `ADD --checksum`). `deploy` hashes the whole `build/` folder, builds the image with that hash in the
 label `gatekeeper.build` only when no image carries it yet, and records it; `check` flags a recipe changed since
 the last deploy. `bump` does not apply: edit the recipe and the version, commit, deploy.
 
