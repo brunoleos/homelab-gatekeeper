@@ -3,6 +3,11 @@
 An app lives in <host>/apps/<app>/: app.toml (artifact and version, or nothing for third-party apps), unit
 files of third-party apps, and <unit>.d/ drop-ins with what the host decides (MemoryMax, port, secrets).
 An app with an artifact ships its own units in deploy/ inside the tarball.
+
+An app with a [build] table is built on the host: apps/<app>/build/ is the build context (a Containerfile whose
+base images are pinned by digest, plus any files it copies), and `deploy` builds the image tagged
+[build].image (always localhost/...) when the context changed. The image carries the context's sha256 in the
+label gatekeeper.build, so the same recipe is never rebuilt and a changed recipe is never left unbuilt.
 """
 import difflib
 import hashlib
@@ -29,7 +34,36 @@ def declared(ctx, app):
     cfg = tomllib.loads(f.read_text())
     if "artifact" in cfg:
         cfg["url"] = cfg["artifact"].format(version=cfg.get("version", ""))
+    if "build" in cfg:
+        if "artifact" in cfg:
+            raise Fail(f"{app}: app.toml has both an artifact and [build]; choose one")
+        cfg["build_hash"] = build_hash(ctx, app)
     return cfg
+
+
+def build_dir(ctx, app):
+    return ctx.apps_dir / app / "build"
+
+
+def build_hash(ctx, app):
+    """sha256 of the build context: every file's path and bytes, in order."""
+    h, d = hashlib.sha256(), build_dir(ctx, app)
+    for p in sorted(x for x in d.rglob("*") if x.is_file()) if d.is_dir() else []:
+        h.update(str(p.relative_to(d)).encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def containerfile_bases(text):
+    """(image, stage name) of each FROM line of a Containerfile, continuation lines joined."""
+    out = []
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        words = line.split()
+        if not words or words[0].upper() != "FROM":
+            continue
+        words = [w for w in words[1:] if not w.startswith("--")]
+        if words:
+            out.append((words[0], words[2] if len(words) >= 3 and words[1].upper() == "AS" else None))
+    return out
 
 
 def installed(ctx, app):
@@ -54,6 +88,21 @@ def static_findings(ctx, app, files, cfg):
 
     if "artifact" in cfg and (not cfg.get("version") or not re.fullmatch(r"[0-9a-f]{64}", cfg.get("sha256", ""))):
         add("artifact-pinned-by-hash", "app.toml with an artifact needs version and sha256")
+    built = None
+    if "build" in cfg:
+        built = cfg["build"].get("image", "")
+        if not re.fullmatch(r"localhost/[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+", built):
+            out.append(("deny", f"{app}: [build].image must be localhost/<name>:<tag> (got {built!r})"))
+        cf = build_dir(ctx, app) / "Containerfile"
+        if not cf.is_file():
+            out.append(("deny", f"{app}: [build] needs apps/{app}/build/Containerfile"))
+        else:
+            stages = set()
+            for image, stage in containerfile_bases(cf.read_text()):
+                if image not in stages and image != "scratch" and "@sha256:" not in image:
+                    add("image-pinned-by-digest", f"build/Containerfile: base image not pinned by digest ({image})")
+                if stage:
+                    stages.add(stage)
     if not any(units.is_unit(p) for p in files):
         out.append(("deny", f"{app}: no unit files (.service, .container...)"))
     for p in files:
@@ -67,8 +116,9 @@ def static_findings(ctx, app, files, cfg):
         for extra in sorted((ctx.apps_dir / app / f"{p.name}.d").glob("*.conf")):
             lines += units.parse(extra.read_text())
         images = [v for s, k, v in lines if s == "Container" and k == "Image"]
-        if not images or any("@sha256:" not in i for i in images):
-            add("image-pinned-by-digest", f"{p.name}: image not pinned by digest (Image=...@sha256:...)")
+        if not images or any("@sha256:" not in i and i != built for i in images):
+            add("image-pinned-by-digest", f"{p.name}: image not pinned by digest (Image=...@sha256:...) "
+                "nor built from apps/<app>/build/")
         for s, k, v in lines:
             if k == "PublishPort" and not v.startswith(("127.0.0.1:", "[::1]:")):
                 add("listen-loopback-only", f"{p.name}: publishes beyond loopback ({v})")
@@ -151,6 +201,24 @@ def prepare_artifact(ctx, app, cfg):
     return root
 
 
+def build_image(ctx, app, cfg):
+    """Build [build].image from apps/<app>/build/ unless an image with the same context hash exists."""
+    b, want = cfg["build"], cfg["build_hash"]
+    r = ctx.system.run("podman", "image", "inspect", "--format", '{{index .Labels "gatekeeper.build"}}', b["image"])
+    if r.returncode == 0 and r.stdout.strip() == want:
+        return
+    d = build_dir(ctx, app)
+    args = [a for k, v in sorted(b.get("args", {}).items()) for a in ("--build-arg", f"{k}={v}")]
+    print(f"{app}: building {b['image']} from apps/{app}/build/ (MemoryMax {b.get('memory', '2G')}; "
+          "this can take minutes)", flush=True)
+    r = ctx.system.run("systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={b.get('memory', '2G')}",
+                       "--", "podman", "build", "--label", f"gatekeeper.build={want}", "--label",
+                       f"gatekeeper.app={app}", *args, "-t", b["image"], "-f", str(d / "Containerfile"), str(d))
+    if r.returncode:
+        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-30:])
+        raise Fail(f"{app}: build failed ({r.returncode}); nothing changed\n{tail}")
+
+
 def unit_files(ctx, app, root):
     """The artifact's deploy/ units and the host's apps/<app>/ units (the host's win on a name clash)."""
     found = {}
@@ -186,6 +254,8 @@ def deploy(ctx, app, force=False):
     denied = [msg for sev, msg in findings if sev == "deny"]
     if denied:
         raise Fail("\n".join(["not deployed:"] + denied))
+    if "build" in cfg:
+        build_image(ctx, app, cfg)
 
     before = installed(ctx, app) or {"files": []}
     plan, services = [], []                      # plan: (source, destination) of each file or drop-in dir
@@ -254,7 +324,7 @@ def deploy(ctx, app, force=False):
         or "(not a git repository)"
     (ctx.state / "installed").mkdir(parents=True, exist_ok=True)
     (ctx.state / "installed" / f"{app}.json").write_text(json.dumps(
-        {"version": cfg.get("version"), "sha256": cfg.get("sha256"), "instance": commit + ("+dirty" if dirty else ""),
+        {"version": cfg.get("version"), "sha256": cfg.get("sha256"), "build": cfg.get("build_hash"), "instance": commit + ("+dirty" if dirty else ""),
          "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "files": new,
          "units": [units.service_of(p.name) for p in files], "limited": limited,
          "services": [s["unit"] for s in services]}, indent=1))
@@ -266,6 +336,9 @@ def deploy(ctx, app, force=False):
 def bump(ctx, app, version):
     f = ctx.apps_dir / app / "app.toml"
     cfg = declared(ctx, app)
+    if "build" in cfg:
+        raise Fail(f"{app}: built on the host; change the version in apps/{app}/build/ and app.toml, commit, "
+                   f"then: gatekeeper deploy {app}")
     if "artifact" not in cfg:
         raise Fail(f"{app}: no artifact; edit the units in apps/{app}/ and commit")
     archive, sha = download(ctx, cfg["artifact"].format(version=version))

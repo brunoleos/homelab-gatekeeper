@@ -5,7 +5,7 @@ desktop. Every change to what is installed or running goes through one flow, is 
 and is checked afterwards. It works for people at a terminal and for AI coding agents (Claude Code, opencode, or
 any agent that reads Agent Skills or `AGENTS.md`).
 
-> **Status: 0.1.0, early.** Policy, agent skill, CLI, maintenance and security commands, and adapters for Claude Code
+> **Status: 0.2.0, early.** Policy, agent skill, CLI, maintenance and security commands, and adapters for Claude Code
 > and opencode all work and are tested; expect the instance format to evolve.
 
 ## Why
@@ -121,6 +121,8 @@ The rules live in the CLI (`gatekeeper guard`, `gatekeeper check`...) and the sk
    `backup` (restic). *(done)*
 4. Agent adapters: a Claude Code plugin (skill, subagent, warning hook), an opencode plugin, an `AGENTS.md` snippet.
    *(done, 0.1.0)*
+5. Apps built on the host: a `[build]` table and `apps/<app>/build/` (a Containerfile with bases pinned by
+   digest), rebuilt only when the context changes. *(done, 0.2.0)*
 
 ## Contributing
 

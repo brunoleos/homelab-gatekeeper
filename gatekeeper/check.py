@@ -103,6 +103,8 @@ def check(ctx, quiet=False):
         violations += [msg for _, msg in apps.secret_findings(ctx, app, cfg)]
         if st.get("version") != cfg.get("version") or st.get("sha256") != cfg.get("sha256"):
             violations.append(f"{app}: installed {st.get('version')}, declared {cfg.get('version')}")
+        elif "build" in cfg and st.get("build") != cfg["build_hash"]:
+            violations.append(f"{app}: apps/{app}/build/ changed since the last deploy (gatekeeper deploy {app})")
     for f in (ctx.state / "installed").glob("*.json"):
         if f.stem not in apps.declared_apps(ctx):
             violations.append(f"{f.stem}: installed by the gatekeeper but not in apps/ (gatekeeper remove {f.stem})")

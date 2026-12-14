@@ -42,7 +42,23 @@ units = []
 app.toml                         where the app comes from and which version
 <unit>.d/platform.conf           what the host decides: MemoryMax, port, secrets file, hardening
 <app>.container / .network       only for third-party apps that do not ship deploy/
+build/Containerfile              only for apps built on the host (see [build] below), with what it copies
 ```
+
+```toml
+# app.toml for an app built on the host from apps/<app>/build/
+version = "1.9.6"                # informational; the recipe is what is pinned
+[build]
+image = "localhost/whisper:1.9.6" # the tag the .container uses in Image=; always localhost/
+memory = "4G"                    # MemoryMax of the build (default 2G)
+[build.args]                     # optional --build-arg values
+VERSION = "1.9.6"
+```
+
+Every `FROM` in the Containerfile is pinned by digest (a stage name is fine), and what it downloads is pinned by
+tag and commit or by sha256. `deploy` hashes the whole `build/` folder, builds the image with that hash in the
+label `gatekeeper.build` only when no image carries it yet, and records it; `check` flags a recipe changed since
+the last deploy. `bump` does not apply: edit the recipe and the version, commit, deploy.
 
 ```toml
 # app.toml for an app that publishes a release tarball with deploy/ inside

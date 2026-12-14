@@ -116,5 +116,70 @@ class ContainerRules(unittest.TestCase):
         self.assertFalse((self.m.home / ".config/containers/systemd/web.container.d").exists())
 
 
+PINNED = "docker.io/library/debian@sha256:" + "b" * 64
+BUILT = ("[Container]\nImage=localhost/stt:1.0\n\n[Service]\nMemoryMax=64M\n\n[Install]\nWantedBy=default.target\n")
+
+
+class Build(unittest.TestCase):
+    def setUp(self):
+        self.m = Machine()
+        self.addCleanup(self.m.cleanup)
+        self.m.write("apps/stt/app.toml", 'version = "1.0"\n[build]\nimage = "localhost/stt:1.0"\nmemory = "1G"\n'
+                     '[build.args]\nVERSION = "1.0"\n')
+        self.m.write("apps/stt/build/Containerfile", f"FROM {PINNED} AS src\nRUN make\nFROM src\nCOPY x /x\n")
+        self.m.write("apps/stt/stt.container", BUILT)
+
+    def builds(self):
+        return [c for c in self.m.system.calls if "build" in c and "podman" in c]
+
+    def test_deploy_builds_the_image_with_the_context_hash_and_records_it(self):
+        quiet(apps.deploy, self.m.ctx, "stt")
+        (call,) = self.builds()
+        want = apps.build_hash(self.m.ctx, "stt")
+        self.assertIn(f"gatekeeper.build={want}", call)
+        self.assertIn("MemoryMax=1G", call)
+        self.assertIn("VERSION=1.0", call)
+        st = json.loads((self.m.home / ".local/share/gatekeeper/installed/stt.json").read_text())
+        self.assertEqual(st["build"], want)
+
+    def test_an_image_with_the_same_hash_is_not_rebuilt(self):
+        want = apps.build_hash(self.m.ctx, "stt")
+        self.m.system.outputs[("podman", "image", "inspect")] = want + "\n"
+        quiet(apps.deploy, self.m.ctx, "stt")
+        self.assertEqual(self.builds(), [])
+
+    def test_a_changed_context_changes_the_hash(self):
+        before = apps.build_hash(self.m.ctx, "stt")
+        self.m.write("apps/stt/build/extra.conf", "x=1\n")
+        self.assertNotEqual(before, apps.build_hash(self.m.ctx, "stt"))
+
+    def test_unpinned_base_and_non_local_tag_are_denied(self):
+        self.m.write("apps/stt/build/Containerfile", "FROM debian:12\n")
+        self.m.write("apps/stt/app.toml", '[build]\nimage = "docker.io/me/stt:1"\n')
+        with self.assertRaises(Fail) as e:
+            quiet(apps.deploy, self.m.ctx, "stt")
+        self.assertIn("base image not pinned by digest (debian:12)", str(e.exception))
+        self.assertIn("must be localhost/", str(e.exception))
+        self.assertEqual(self.builds(), [])
+
+    def test_stage_names_and_continuations_are_understood(self):
+        self.assertEqual(apps.containerfile_bases("FROM --platform=$X \\\n  a@sha256:1 AS b\nFROM b\n"),
+                         [("a@sha256:1", "b"), ("b", None)])
+
+    def test_check_flags_a_recipe_changed_after_deploy(self):
+        from gatekeeper import check
+        quiet(apps.deploy, self.m.ctx, "stt")
+        self.m.write("apps/stt/build/Containerfile", f"FROM {PINNED}\nRUN make other\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = check.check(self.m.ctx)
+        self.assertEqual(rc, 1)
+        self.assertIn("apps/stt/build/ changed since the last deploy", out.getvalue())
+
+    def test_bump_refuses_a_built_app(self):
+        with self.assertRaisesRegex(Fail, "built on the host"):
+            quiet(apps.bump, self.m.ctx, "stt", "2.0")
+
+
 if __name__ == "__main__":
     unittest.main()
