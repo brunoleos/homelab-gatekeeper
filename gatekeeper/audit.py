@@ -32,10 +32,10 @@ def _finding(out, severity, area, what, evidence, fix, owner=False):
 # ---------- network ----------
 
 def network(ctx, out):
-    for proto, local, port, iface in check.listeners(ctx):
-        if not check.listener_allowed(ctx.policy, proto, port, iface):
+    for proto, local, port, iface, process in check.listeners(ctx):
+        if not check.listener_allowed(ctx.policy, proto, port, iface, process):
             _finding(out, "high", "network", f"{proto} {local} listens beyond loopback and is not declared",
-                     "ss -H -ltnu", "Bind it to 127.0.0.1 and expose it through the VPN or a proxy; or declare it in "
+                     "ss -H -ltnup", "Bind it to 127.0.0.1 and expose it through the VPN or a proxy; or declare it in "
                      "host.toml [listeners] if it must stay.")
     if ctx.system.which("tailscale"):
         r = ctx.system.run("tailscale", "funnel", "status")

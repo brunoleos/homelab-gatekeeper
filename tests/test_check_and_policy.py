@@ -8,7 +8,7 @@ from gatekeeper import check, guard, policy
 
 UNITS_LIST = ("systemctl", "--user", "list-units")
 UNITS_SHOW = ("systemctl", "--user", "show", "-p", "Id,FragmentPath,Transient,MemoryMax,ActiveState")
-SS = ("ss", "-H", "-ltnu")
+SS = ("ss", "-H", "-ltnup")
 
 
 def run_check(m):
@@ -60,6 +60,20 @@ class Modes(unittest.TestCase):
             self.assertIn("0.0.0.0:8080", out)
             self.assertNotIn(":22", out.replace("0.0.0.0:22", ""))   # allowed port
             self.assertNotIn("9000", out)                              # loopback
+
+    def test_a_process_entry_allows_any_port_of_that_process_and_protocol(self):
+        line = ('udp UNCONN 0 0 0.0.0.0:35317 0.0.0.0:* users:(("slirp4netns",pid=9,fd=3))\n'
+                'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("slirp4netns",pid=9,fd=5))\n'
+                'udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi",pid=8,fd=4))\n')
+        m = machine("server", ss=line)
+        self.addCleanup(m.cleanup)
+        m.write("host.toml", 'profile = "server"\n[listeners]\nallow = ["process:slirp4netns/udp"]\n')
+        from gatekeeper import policy
+        m.ctx.policy = policy.load(m.host)
+        _, out = run_check(m)
+        self.assertNotIn("35317", out)
+        self.assertIn("0.0.0.0:7000", out)     # same process, other protocol
+        self.assertIn("0.0.0.0:5353", out)     # other process
 
     def test_failed_transient_units_are_reported_not_flagged(self):
         m = machine("server")

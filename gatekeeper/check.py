@@ -7,6 +7,7 @@ A listener beyond loopback is never silent: a violation in strict mode, a warnin
 import fnmatch
 import json
 import os
+import re
 
 from . import apps, units
 from .policy import severity
@@ -35,9 +36,12 @@ def loaded_units(ctx):
 
 
 def listeners(ctx):
-    """(proto, local address, port, interface) of every socket listening beyond loopback."""
+    """(proto, local address, port, interface, process) of every socket listening beyond loopback.
+
+    The process name comes from `ss -p` and is only known for the user's own processes ("" otherwise).
+    """
     found = []
-    for line in ctx.system.run("ss", "-H", "-ltnu").stdout.splitlines():
+    for line in ctx.system.run("ss", "-H", "-ltnup").stdout.splitlines():
         c = line.split()
         if len(c) < 5:
             continue
@@ -47,13 +51,16 @@ def listeners(ctx):
         addr = host.split("%")[0].strip("[]")
         if addr.startswith("127.") or addr == "::1" or iface == "lo":
             continue
-        found.append((proto, local, port, iface))
+        m = re.search(r'users:\(\("([^"]+)"', line)
+        found.append((proto, local, port, iface, m.group(1) if m else ""))
     return found
 
 
-def listener_allowed(pol, proto, port, iface):
+def listener_allowed(pol, proto, port, iface, process=""):
+    """allow entries: "<proto>/<port>", "iface:<name>" or "process:<name>/<proto>" (any port of that process)."""
     allow = pol["listeners"]
-    return f"{proto}/{port}" in allow or (iface and f"iface:{iface}" in allow)
+    return (f"{proto}/{port}" in allow or bool(iface and f"iface:{iface}" in allow)
+            or bool(process and f"process:{process}/{proto}" in allow))
 
 
 def managed_units(ctx):
@@ -128,8 +135,8 @@ def check(ctx, quiet=False):
             elif kind == "platform" and not any(fnmatch.fnmatch(name, p) for p in pol["platform"]["unlimited-memory"]):
                 warnings.append(f"{name}: no MemoryMax")
 
-    for proto, local, port, iface in listeners(ctx):
-        if not listener_allowed(pol, proto, port, iface):
+    for proto, local, port, iface, process in listeners(ctx):
+        if not listener_allowed(pol, proto, port, iface, process):
             report("listen-loopback-only", f"{proto} {local}: listens beyond loopback and is not declared "
                    "in host.toml [listeners]", force_warn=not strict)
 

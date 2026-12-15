@@ -34,8 +34,9 @@ def gather(ctx):
             name, _, image = line.partition(" ")
             add("container", f"docker:{name}", image, "unmanaged")
 
-    for proto, local, port, iface in check.listeners(ctx):
-        add("listener", f"{proto} {local}", iface, "managed" if check.listener_allowed(pol, proto, port, iface)
+    for proto, local, port, iface, process in check.listeners(ctx):
+        add("listener", f"{proto} {local}", process or iface, "managed"
+            if check.listener_allowed(pol, proto, port, iface, process)
             else "unmanaged")
 
     declared_tools = {b for t in tools.declared(ctx) for b in t["bin"]} | {t["package"] for t in tools.declared(ctx)}

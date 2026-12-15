@@ -5,7 +5,7 @@ desktop. Every change to what is installed or running goes through one flow, is 
 and is checked afterwards. It works for people at a terminal and for AI coding agents (Claude Code, opencode, or
 any agent that reads Agent Skills or `AGENTS.md`).
 
-> **Status: 0.3.0, early.** Policy, agent skill, CLI, maintenance and security commands, and adapters for Claude Code
+> **Status: 0.3.1, early.** Policy, agent skill, CLI, maintenance and security commands, and adapters for Claude Code
 > and opencode all work and are tested; expect the instance format to evolve.
 
 ## Why

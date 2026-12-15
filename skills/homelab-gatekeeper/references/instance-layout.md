@@ -24,6 +24,9 @@ profile = "server"                  # server | desktop | immutable-desktop
 
 [listeners]                         # what may listen beyond loopback
 allow = ["tcp/22", "udp/41641", "iface:tailscale0"]
+# "process:<name>/<proto>" allows any port of one of the user's own processes, for sockets on random ports
+# such as the outbound UDP of slirp4netns (rootless Podman): "process:slirp4netns/udp". Never use it for a
+# process that accepts connections; name the port instead.
 
 [platform]                          # units installed by utilities/, not by apps/
 units = ["vpn-helper.service", "backup.timer"]
