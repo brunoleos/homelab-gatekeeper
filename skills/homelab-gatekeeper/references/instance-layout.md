@@ -62,6 +62,24 @@ label `gatekeeper.build` only when no image carries it yet, and records it; `che
 the last deploy. `bump` does not apply: edit the recipe and the version, commit, deploy.
 
 ```toml
+# app.toml for your own app, built on the host from a git repository plus apps/<app>/build/
+version = "0.1.0"
+[build]
+image = "localhost/myapp:0.1.0"
+[build.source]
+git = "https://github.com/example/myapp.git"   # an SSH URL for a private repository
+ref = "v0.1.0"                   # tag (or branch) to clone
+commit = "<40-character id>"     # what ref must point to; deploy refuses anything else
+dest = "src"                     # where the tree lands in the context (default src; must not exist in build/)
+ssh_key = "~/.ssh/id_myapp"      # optional: a read-only deploy key for a private repository
+```
+
+`deploy` copies `build/` to a temporary folder, shallow-clones `ref` into `dest`, insists that it is exactly
+`commit`, drops `.git` and builds from there; the temporary folder is removed either way. The commit is part of
+the build hash, so a release is: tag the app repository, set `ref` and `commit`, commit the instance, deploy. The
+Containerfile stays in the instance: the base image digest and the host's choices are the instance's to pin.
+
+```toml
 # app.toml for an app that publishes a release tarball with deploy/ inside
 version = "1.2.0"
 artifact = "https://github.com/example/myapp/releases/download/v{version}/myapp-{version}-aarch64.tar.gz"

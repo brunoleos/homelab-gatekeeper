@@ -8,6 +8,10 @@ An app with a [build] table is built on the host: apps/<app>/build/ is the build
 base images are pinned by digest, plus any files it copies), and `deploy` builds the image tagged
 [build].image (always localhost/...) when the context changed. The image carries the context's sha256 in the
 label gatekeeper.build, so the same recipe is never rebuilt and a changed recipe is never left unbuilt.
+
+[build.source] adds code from a git repository to the context: `deploy` clones `ref` of `git` (with `ssh_key`
+for a private repository), checks that it is exactly `commit`, drops .git and puts the tree at `dest` (default
+src) inside a copy of the context. The commit, not the moving ref, is what the hash records.
 """
 import difflib
 import hashlib
@@ -37,7 +41,7 @@ def declared(ctx, app):
     if "build" in cfg:
         if "artifact" in cfg:
             raise Fail(f"{app}: app.toml has both an artifact and [build]; choose one")
-        cfg["build_hash"] = build_hash(ctx, app)
+        cfg["build_hash"] = build_hash(ctx, app, cfg["build"].get("source"))
     return cfg
 
 
@@ -45,12 +49,30 @@ def build_dir(ctx, app):
     return ctx.apps_dir / app / "build"
 
 
-def build_hash(ctx, app):
-    """sha256 of the build context: every file's path and bytes, in order."""
+def build_hash(ctx, app, source=None):
+    """sha256 of the build context: every file's path and bytes, in order, and the pinned source if any."""
     h, d = hashlib.sha256(), build_dir(ctx, app)
     for p in sorted(x for x in d.rglob("*") if x.is_file()) if d.is_dir() else []:
         h.update(str(p.relative_to(d)).encode() + b"\0" + p.read_bytes() + b"\0")
+    if source:
+        pinned = {k: source.get(k) for k in ("git", "commit", "dest")}
+        h.update(b"source\0" + json.dumps(pinned, sort_keys=True).encode())
     return h.hexdigest()
+
+
+def source_findings(app, src):
+    """Deny an incomplete or unsafe [build.source]."""
+    out = []
+    if not src.get("git") or not src.get("ref"):
+        out.append(("deny", f"{app}: [build.source] needs git and ref"))
+    if not re.fullmatch(r"[0-9a-f]{40}", src.get("commit", "")):
+        out.append(("deny", f"{app}: [build.source].commit must be the full 40-character commit id"))
+    if str(src.get("git", "")).startswith("-") or str(src.get("ref", "")).startswith("-"):
+        out.append(("deny", f"{app}: [build.source] git and ref must not start with '-'"))
+    dest = src.get("dest", "src")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", dest) or ".." in dest.split("/"):
+        out.append(("deny", f"{app}: [build.source].dest must be a relative path inside build/ (got {dest!r})"))
+    return out
 
 
 def containerfile_bases(text):
@@ -93,6 +115,11 @@ def static_findings(ctx, app, files, cfg):
         built = cfg["build"].get("image", "")
         if not re.fullmatch(r"localhost/[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+", built):
             out.append(("deny", f"{app}: [build].image must be localhost/<name>:<tag> (got {built!r})"))
+        if "source" in cfg["build"]:
+            src = cfg["build"]["source"]
+            out += source_findings(app, src)
+            if (build_dir(ctx, app) / src.get("dest", "src")).exists():
+                out.append(("deny", f"{app}: build/{src.get('dest', 'src')} exists; [build.source] fills it"))
         cf = build_dir(ctx, app) / "Containerfile"
         if not cf.is_file():
             out.append(("deny", f"{app}: [build] needs apps/{app}/build/Containerfile"))
@@ -207,16 +234,47 @@ def build_image(ctx, app, cfg):
     r = ctx.system.run("podman", "image", "inspect", "--format", '{{index .Labels "gatekeeper.build"}}', b["image"])
     if r.returncode == 0 and r.stdout.strip() == want:
         return
-    d = build_dir(ctx, app)
     args = [a for k, v in sorted(b.get("args", {}).items()) for a in ("--build-arg", f"{k}={v}")]
-    print(f"{app}: building {b['image']} from apps/{app}/build/ (MemoryMax {b.get('memory', '2G')}; "
-          "this can take minutes)", flush=True)
-    r = ctx.system.run("systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={b.get('memory', '2G')}",
-                       "--", "podman", "build", "--label", f"gatekeeper.build={want}", "--label",
-                       f"gatekeeper.app={app}", *args, "-t", b["image"], "-f", str(d / "Containerfile"), str(d))
+    if "source" in b:
+        ctx.state.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f"build-{app}-", dir=ctx.state)) if "source" in b else None
+    try:
+        d = build_dir(ctx, app)
+        if work:
+            d = work / "context"
+            shutil.copytree(build_dir(ctx, app), d)
+            fetch_source(ctx, app, b["source"], d / b["source"].get("dest", "src"))
+        print(f"{app}: building {b['image']} from apps/{app}/build/ (MemoryMax {b.get('memory', '2G')}; "
+              "this can take minutes)", flush=True)
+        r = ctx.system.run("systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={b.get('memory', '2G')}",
+                           "--", "podman", "build", "--label", f"gatekeeper.build={want}", "--label",
+                           f"gatekeeper.app={app}", *args, "-t", b["image"], "-f", str(d / "Containerfile"), str(d))
+    finally:
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
     if r.returncode:
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-30:])
         raise Fail(f"{app}: build failed ({r.returncode}); nothing changed\n{tail}")
+
+
+def fetch_source(ctx, app, src, dest):
+    """Shallow-clone src.ref into dest, insist on src.commit and drop .git."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if src.get("ssh_key"):
+        key = Path(os.path.expanduser(src["ssh_key"]))
+        if not key.is_file():
+            raise Fail(f"{app}: [build.source].ssh_key {key} does not exist")
+        env["GIT_SSH_COMMAND"] = f"ssh -i '{key}' -o IdentitiesOnly=yes -o BatchMode=yes"
+    print(f"{app}: fetching {src['git']} at {src['ref']}", flush=True)
+    r = ctx.system.run("git", "clone", "--quiet", "--depth", "1", "--branch", src["ref"], "--", src["git"],
+                       str(dest), env=env)
+    if r.returncode:
+        raise Fail(f"{app}: could not clone {src['git']} at {src['ref']}; nothing changed\n{r.stderr.strip()}")
+    head = ctx.system.run("git", "-C", str(dest), "rev-parse", "HEAD^{commit}").stdout.strip()
+    if head != src["commit"]:
+        raise Fail(f"{app}: {src['git']} {src['ref']} is {head or '?'}, not the declared commit "
+                   f"{src['commit']}; nothing changed")
+    shutil.rmtree(dest / ".git", ignore_errors=True)
 
 
 def unit_files(ctx, app, root):

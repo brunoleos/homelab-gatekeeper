@@ -1,7 +1,9 @@
 import contextlib
 import io
 import json
+import subprocess
 import unittest
+from pathlib import Path
 
 from fakes import Machine
 from gatekeeper import apps
@@ -179,6 +181,70 @@ class Build(unittest.TestCase):
     def test_bump_refuses_a_built_app(self):
         with self.assertRaisesRegex(Fail, "built on the host"):
             quiet(apps.bump, self.m.ctx, "stt", "2.0")
+
+
+class BuildSource(unittest.TestCase):
+    """[build.source]: a real git repository (file://) cloned into a copy of the build context."""
+
+    def setUp(self):
+        self.m = Machine()
+        self.addCleanup(self.m.cleanup)
+        repo = self.m.home / "upstream"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "app.py").write_text("print('v1')\n")
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "v1"], check=True)
+        subprocess.run(git + ["tag", "-a", "v1", "-m", "v1"], check=True)
+        self.commit = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.url = f"file://{repo}"
+        self.m.write("apps/web/build/Containerfile", f"FROM {PINNED}\nCOPY src/ /app/\n")
+        self.m.write("apps/web/web.container", BUILT.replace("localhost/stt:1.0", "localhost/web:1"))
+        self.toml(self.commit)
+        self.seen = []
+        fake_run = self.m.system.run
+
+        def run(*cmd, check=False, cwd=None, env=None):
+            if cmd[:1] == ("git",) and "--short" not in cmd:
+                self.m.system.calls.append(cmd)
+                return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env)
+            if "podman" in cmd and "build" in cmd:
+                ctxdir = Path(cmd[-1])
+                self.seen = sorted(str(p.relative_to(ctxdir)) for p in ctxdir.rglob("*"))
+            return fake_run(*cmd, check=check, cwd=cwd, env=env)
+
+        self.m.system.run = run
+
+    def toml(self, commit, extra=""):
+        self.m.write("apps/web/app.toml", f'version = "1"\n[build]\nimage = "localhost/web:1"\n'
+                     f'[build.source]\ngit = "{self.url}"\nref = "v1"\ncommit = "{commit}"\n{extra}')
+
+    def test_deploy_builds_from_the_pinned_commit_without_git_metadata(self):
+        quiet(apps.deploy, self.m.ctx, "web")
+        self.assertIn("src/app.py", self.seen)
+        self.assertIn("Containerfile", self.seen)
+        self.assertFalse(any(p.startswith("src/.git") for p in self.seen))
+        self.assertEqual(list(self.m.ctx.state.glob("build-web-*")), [])
+        self.assertFalse((self.m.host / "apps/web/build/src").exists())
+
+    def test_a_commit_that_does_not_match_the_ref_is_refused(self):
+        self.toml("0" * 40)
+        with self.assertRaisesRegex(Fail, "not the declared commit"):
+            quiet(apps.deploy, self.m.ctx, "web")
+        self.assertEqual(self.seen, [])
+
+    def test_the_commit_is_part_of_the_hash(self):
+        before = apps.declared(self.m.ctx, "web")["build_hash"]
+        self.toml("1" * 40)
+        self.assertNotEqual(before, apps.declared(self.m.ctx, "web")["build_hash"])
+
+    def test_incomplete_or_unsafe_sources_are_denied(self):
+        for extra, commit, msg in [("", "abc", "full 40-character"), ('dest = "../x"\n', self.commit, "relative path"),
+                                   ('ssh_key = "/nonexistent/key"\n', self.commit, "does not exist")]:
+            self.toml(commit, extra)
+            with self.assertRaisesRegex(Fail, msg):
+                quiet(apps.deploy, self.m.ctx, "web")
 
 
 if __name__ == "__main__":

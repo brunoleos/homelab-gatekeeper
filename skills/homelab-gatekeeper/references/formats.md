@@ -22,7 +22,7 @@ Otherwise                                              → cli
 |---|---|---|
 | `systemd-unit` | You have an executable: a static binary (Go, Rust), or your own Python app in a venv | Simplest and lightest. The unit ships with the app (`deploy/<app>.service`); the instance adds a drop-in with `MemoryMax`, port and secrets file |
 | `quadlet` | Third-party apps, anything multi-tenant or needing isolation, or system libraries you do not want on the host | Rootless Podman; image pinned by digest; `PublishPort=127.0.0.1:...`; a `.network` per tenant; a `.slice` for aggregate limits |
-| `quadlet` + `[build]` | No trustworthy image exists for your architecture, the upstream image is stale, or you need it compiled for this CPU | The Containerfile lives in `apps/<app>/build/`, its base images pinned by digest and its sources pinned by tag **and** commit (or by sha256); `deploy` builds `localhost/<name>:<tag>` under a `MemoryMax` and rebuilds only when the context changes. You now own the image's updates |
+| `quadlet` + `[build]` | No trustworthy image exists for your architecture, the upstream image is stale, or you need it compiled for this CPU | The Containerfile lives in `apps/<app>/build/`, its base images pinned by digest and its sources pinned by tag **and** commit (or by sha256), your own app's code fetched by `[build.source]`; `deploy` builds `localhost/<name>:<tag>` under a `MemoryMax` and rebuilds only when the context changes. You now own the image's updates |
 
 Rejected for services, and why:
 - **Docker / Docker Compose**: a second supervisor beside systemd (its own restart, logs, limits and inventory),
