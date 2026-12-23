@@ -9,6 +9,9 @@
     sha256 = "..."           # release/appimage: required
     path = "dir/some-cli"    # release: the executable inside the archive (defaults to name)
 
+    [npm.overrides]          # npm: replaces a transitive dependency (npm's `overrides`), for a fix that the
+    tar = "8.1.10"           # tool itself has not picked up yet; drop it when the tool does
+
 `tools apply` never edits the instance: npm needs <host>/tools/npm/package.json and package-lock.json,
 written by `tools lock` and committed.
 """
@@ -60,17 +63,24 @@ def _link(ctx, target, name):
 
 # ---------- npm: one prefix, one lockfile committed in the instance ----------
 
-def npm_manifest(tools):
+def npm_overrides(ctx):
+    f = ctx.host_dir / "tools.toml"
+    return tomllib.loads(f.read_text()).get("npm", {}).get("overrides", {}) if f.exists() else {}
+
+
+def npm_manifest(tools, overrides=None):
     deps = {t["package"]: t["version"] for t in tools if t["channel"] == "npm"}
-    return json.dumps({"name": "gatekeeper-tools", "private": True, "dependencies": dict(sorted(deps.items()))},
-                      indent=2) + "\n"
+    manifest = {"name": "gatekeeper-tools", "private": True, "dependencies": dict(sorted(deps.items()))}
+    if overrides:
+        manifest["overrides"] = overrides
+    return json.dumps(manifest, indent=2) + "\n"
 
 
 def lock(ctx):
     tools = declared(ctx)
     d = ctx.host_dir / "tools" / "npm"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "package.json").write_text(npm_manifest(tools))
+    (d / "package.json").write_text(npm_manifest(tools, npm_overrides(ctx)))
     ctx.system.run("npm", "install", "--package-lock-only", "--no-audit", "--no-fund", cwd=d, check=True)
     print(f"wrote {d}/package.json and package-lock.json: review and commit them")
 
@@ -80,7 +90,8 @@ def _apply_npm(ctx, tools, dry):
     if not npm:
         return
     src = ctx.host_dir / "tools" / "npm"
-    if not (src / "package-lock.json").exists() or (src / "package.json").read_text() != npm_manifest(tools):
+    if not (src / "package-lock.json").exists() or (src / "package.json").read_text() != npm_manifest(
+            tools, npm_overrides(ctx)):
         raise Fail("npm tools changed: run `gatekeeper tools lock` and commit tools/npm/")
     if dry:
         print(f"npm: {', '.join(t['package'] + '@' + t['version'] for t in npm)}")

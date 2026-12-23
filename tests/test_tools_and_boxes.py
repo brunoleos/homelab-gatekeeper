@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import unittest
 
 from fakes import Machine
@@ -45,6 +46,21 @@ class Tools(unittest.TestCase):
         self.m.write("tools/npm/package-lock.json", "{}")
         out = quiet(tools.apply, self.m.ctx, True)
         self.assertIn("cli@1.0.0", out)
+
+    def test_npm_overrides_reach_the_manifest_and_invalidate_the_lock(self):
+        tool = '[[tool]]\nname = "cli"\nchannel = "npm"\nversion = "1.0.0"\n'
+        self.m.write("tools.toml", tool)
+        before = tools.npm_manifest(tools.declared(self.m.ctx), tools.npm_overrides(self.m.ctx))
+        self.assertNotIn("overrides", json.loads(before))
+        self.m.write("tools/npm/package.json", before)
+        self.m.write("tools/npm/package-lock.json", "{}")
+        self.m.write("tools.toml", tool + '\n[npm.overrides]\ntar = "8.1.10"\n')
+        with self.assertRaisesRegex(Fail, "tools lock"):
+            quiet(tools.apply, self.m.ctx)
+        after = tools.npm_manifest(tools.declared(self.m.ctx), tools.npm_overrides(self.m.ctx))
+        self.assertEqual(json.loads(after)["overrides"], {"tar": "8.1.10"})
+        self.m.write("tools/npm/package.json", after)
+        self.assertIn("cli@1.0.0", quiet(tools.apply, self.m.ctx, True))
 
     def test_a_file_in_the_way_is_never_overwritten(self):
         url, sha = self.m.artifact("rg", {"__version__": "1", "rg": "x"})

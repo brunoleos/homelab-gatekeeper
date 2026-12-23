@@ -114,6 +114,9 @@ version = "3.4.5"                # installed into a user prefix with a committed
 [[tool]]
 name = "jq"
 channel = "brew"
+
+[npm.overrides]                  # npm's `overrides`: force a fixed transitive dependency that a tool still
+tar = "8.1.10"                   # pins to a vulnerable version; remove it when the tool catches up
 ```
 
 ## Two clones on each host
